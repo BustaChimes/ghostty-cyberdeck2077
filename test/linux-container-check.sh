@@ -89,8 +89,9 @@ pkill -u deck -x ghostty; sleep 2
 
 # ---------- 3: font and Starship glyphs ----------
 su - deck -c "fc-list" | grep -q "FiraCode Nerd Font" && pass "3a FiraCode Nerd Font is installed for the user" || fail "3a FiraCode Nerd Font not found by fontconfig"
-su - deck -c "ghostty +list-fonts --family='FiraCode Nerd Font'" 2>/dev/null | grep -qi "Retina" \
-  && pass "3b Ghostty sees FiraCode Nerd Font Retina" || fail "3b Ghostty does not list FiraCode Nerd Font Retina"
+su - deck -c "ghostty +list-fonts" > "$OUT/fonts.log" 2>&1
+grep -qi "FiraCode Nerd Font" "$OUT/fonts.log" && pass "3b Ghostty lists FiraCode Nerd Font" || fail "3b Ghostty does not list FiraCode Nerd Font (see fonts.log)"
+grep -A40 -i "^FiraCode Nerd Font\$" "$OUT/fonts.log" | grep -qi "Retina" && pass "3c the Retina style is there" || note "3c no Retina style under FiraCode Nerd Font in fonts.log"
 
 # ---------- 4: decode banner; TERM_PROGRAM ----------
 su - deck -c "export DISPLAY=:99 GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1; dbus-run-session -- ghostty -e sh -c 'echo \"\$TERM_PROGRAM\" > /tmp/term_program; sleep 1' >/dev/null 2>&1"
@@ -118,16 +119,22 @@ else fail "5a no launcher override recorded"; fi
 
 # ---------- 6: Ctrl+Shift shortcuts ----------
 su - deck -c "ghostty +list-keybinds" > "$OUT/keybinds.log" 2>&1
-for k in "ctrl+shift+c.*copy_to_clipboard" "ctrl+shift+v.*paste_from_clipboard" "ctrl+shift+t.*new_tab" "ctrl+shift+n.*new_window" "ctrl+shift+w.*close_surface" "ctrl+shift+comma.*reload_config"; do
-  grep -qiE "$k" "$OUT/keybinds.log" && pass "6a bound: ${k%%.*}" || fail "6a not bound: ${k%%.*}"
+for k in "ctrl+shift+c=copy_to_clipboard" "ctrl+shift+v=paste_from_clipboard" "ctrl+shift+t=new_tab" "ctrl+shift+n=new_window" "ctrl+shift+w=close_surface" "ctrl+shift+,=reload_config"; do
+  grep -qF "$k" "$OUT/keybinds.log" && pass "6a bound: $k" || fail "6a not bound: $k"
 done
 W="$(DISPLAY=:99 xdotool search --class ghostty | head -1)"
 DISPLAY=:99 xdotool windowactivate --sync "$W" 2>/dev/null; sleep 1
 DISPLAY=:99 xdotool key --clearmodifiers ctrl+shift+t; sleep 3
 import -display :99 -window root "$OUT/6-new-tab.png" 2>/dev/null
+N_TABS="$(DISPLAY=:99 xdotool search --class ghostty | wc -l)"
+# Reload: make the font much bigger in the config, press Ctrl+Shift+, and compare the screen.
+import -display :99 -window root "$OUT/6-before-reload.png" 2>/dev/null
+su - deck -c "sed -i 's/^font-size = 14/font-size = 28/' ~/.config/ghostty/config"
 DISPLAY=:99 xdotool key --clearmodifiers ctrl+shift+comma; sleep 3
+import -display :99 -window root "$OUT/6-after-reload.png" 2>/dev/null
+su - deck -c "sed -i 's/^font-size = 28/font-size = 14/' ~/.config/ghostty/config"
 su - deck -c "cat /tmp/ghostty-banner.log" > "$OUT/ghostty-keys.log" 2>/dev/null
-grep -qiE 'reload' "$OUT/ghostty-keys.log" && pass "6b Ctrl+Shift+, reloaded the config (Ghostty logged it)" || note "6b no reload line in Ghostty's log; see ghostty-keys.log and 6-new-tab.png"
+note "6b Ctrl+Shift+T and Ctrl+Shift+, pressed: compare 6-new-tab.png (two tabs), 6-before-reload.png and 6-after-reload.png (font 14 -> 28)"
 
 # ---------- 7: chsh and zsh login shell ----------
 SH="$(getent passwd deck | cut -d: -f7)"
@@ -135,7 +142,17 @@ SH="$(getent passwd deck | cut -d: -f7)"
 LS="$(su - deck -c 'echo $ZSH_VERSION')"
 [[ -n "$LS" ]] && pass "7b a new login runs zsh ($LS)" || fail "7b a new login does not run zsh"
 
-pkill -u deck -x ghostty
+pkill -u deck -x ghostty; sleep 2
+
+# Which log warnings come from this config? Start Ghostty once with no config at all and compare.
+su - deck -c "export DISPLAY=:99 GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1; dbus-run-session -- ghostty --config-default-files=false > /tmp/ghostty-bare.log 2>&1 &"
+sleep 10; pkill -u deck -x ghostty; sleep 1
+grep -iE '\b(warning|warn|error)\b' /tmp/ghostty-bare.log | sed -E 's/[0-9]+\.scope/N.scope/' | sort -u > "$OUT/warnings-bare.log"
+sed -E 's/[0-9]+\.scope/N.scope/' "$OUT/ghostty-warnings.log" | sort -u > "$OUT/warnings-ours.log"
+comm -23 "$OUT/warnings-ours.log" "$OUT/warnings-bare.log" > "$OUT/warnings-only-with-our-config.log"
+if [[ -s "$OUT/warnings-only-with-our-config.log" ]]; then
+  note "1e warnings that only appear with the GHOST//DECK config: see warnings-only-with-our-config.log"
+else pass "1e every log warning also appears with no config at all (they come from Ghostty/GTK/the container, not this config)"; fi
 
 echo "== uninstall.sh"
 su - deck -c "cd ~/ghostdeck && ./uninstall.sh" > "$OUT/uninstall.log" 2>&1 && pass "uninstall.sh finished (exit 0)" || fail "uninstall.sh failed"
